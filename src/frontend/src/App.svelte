@@ -683,7 +683,14 @@
     if (!node || !name) return;
     const rename = (nodes: RequestNode[]): RequestNode[] => nodes.map((item) => item.id === node.id ? { ...item, name } : { ...item, children: rename(item.children ?? []) });
     await persistCollections(rename(collections));
-    if (activeRequest?.id === node.id) draft.name = name;
+    if (activeRequest?.id === node.id) applyStoredName(name);
+  }
+
+  // The new name is already stored, so only other edits remain unsaved.
+  function applyStoredName(name: string) {
+    draft.name = name;
+    const stored = JSON.parse(savedDraft);
+    savedDraft = JSON.stringify({ ...stored, draft: { ...stored.draft, name } });
   }
 
   async function saveRequest() {

@@ -1164,7 +1164,6 @@ async function addCollectionWithRequest(page: Page, name: string) {
   await chooseTreeAction(page, 'New request', 'Rename');
   await page.getByLabel('Item name').fill(`Request of ${name}`);
   await clickButton(page, 'Rename');
-  await clickButton(page, 'Save');
 }
 
 async function openSavedRequest(page: Page, name: string) {
@@ -1329,4 +1328,28 @@ test('keeps the variables of a collection moved into another one', async ({ page
   await chooseOption(page, 'Move destination', 'Users');
   await clickButton(page, 'Move request');
   await expect.poll(async () => (await storedEnvironments(page)).map((item) => `${item.collection}/${item.name}`)).toEqual(['Users/Development', 'Users/Development (Billing)', 'Users/Staging']);
+});
+
+async function renameOpenRequest(page: Page, name: string) {
+  await chooseTreeAction(page, 'New request', 'Rename');
+  await page.getByLabel('Item name').fill(name);
+  await clickButton(page, 'Rename');
+  await expect(page.getByRole('textbox', { name: 'Request name' })).toHaveValue(name);
+}
+
+test('does not ask to save after renaming the open request', async ({ page }) => {
+  await createRequest(page);
+  await renameOpenRequest(page, 'List users');
+  await openHistory(page);
+  await expect(page.getByRole('heading', { name: 'History' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Unsaved request' })).toHaveCount(0);
+});
+
+test('keeps other unsaved edits pending when the open request is renamed', async ({ page }) => {
+  await prepareRequest(page, 'https://api.example.test/draft');
+  await renameOpenRequest(page, 'List users');
+  await openHistory(page);
+  await page.getByRole('dialog', { name: 'Unsaved request' }).getByRole('button', { name: 'Discard changes' }).click();
+  await expect(page.getByRole('heading', { name: 'History' })).toBeVisible();
+  expect((await firstSavedRequest(page))?.url).toBe('');
 });
