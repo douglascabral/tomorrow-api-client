@@ -1132,3 +1132,21 @@ test('keeps dropdown option labels fully visible near the viewport edge', async 
   await expect(option).toBeVisible();
   await menu.press('Escape');
 });
+
+test.describe('on a touch screen', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 1024, height: 768 } });
+
+  test('shows tree actions without hovering', async ({ page }) => {
+    await createRequest(page);
+    await expect(page.locator('.tree-menu').first()).toHaveCSS('opacity', '1');
+  });
+
+  test('keeps the keyboard from rewriting request text', async ({ page }) => {
+    await createRequest(page);
+    const url = page.getByRole('textbox', { name: 'Request URL' });
+    await url.focus();
+    for (const [name, value] of [['autocapitalize', 'off'], ['autocorrect', 'off'], ['spellcheck', 'false']]) {
+      await expect(url).toHaveAttribute(name, value);
+    }
+  });
+});

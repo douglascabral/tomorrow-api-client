@@ -9,7 +9,9 @@
     <key>CFBundleIdentifier</key>
     <string>org.tomorrow.Tomorrow</string>
     <key>CFBundleName</key>
-    <string>Tomorrow</string>
+    <string>Tomorrow API Client</string>
+    <key>CFBundleDisplayName</key>
+    <string>Tomorrow API Client</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

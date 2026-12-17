@@ -79,7 +79,7 @@ jobs:
           name: linux-windows
           if-no-files-found: error
           path: |
-            build/windows/Tomorrow.exe
+            build/windows/Tomorrow API Client.exe
             build/*.deb
 
   macos:
@@ -144,7 +144,7 @@ jobs:
             release_flags+=(--prerelease)
           fi
           mkdir -p release-downloads
-          cp release-assets/windows/Tomorrow.exe "release-downloads/Tomorrow-${version}-windows-amd64.exe"
+          cp "release-assets/windows/Tomorrow API Client.exe" "release-downloads/Tomorrow-${version}-windows-amd64.exe"
           cp "release-assets/Tomorrow-${version}-amd64.dmg" "release-downloads/Tomorrow-${version}-macos-amd64.dmg"
           cp "release-assets/Tomorrow-${version}-arm64.dmg" "release-downloads/Tomorrow-${version}-macos-arm64.dmg"
           cp "release-assets/tomorrow_${version}_amd64.deb" "release-downloads/Tomorrow-${version}-linux-amd64.deb"

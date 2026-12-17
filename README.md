@@ -24,15 +24,32 @@ Run `make release` on Linux x86-64 to build the Windows and Linux packages, or o
 
 | Target | Artifact |
 | --- | --- |
-| `make build-windows` | `build/windows/Tomorrow.exe` for Windows x64, with the icon embedded |
-| `make package-macos` | `build/macos/Tomorrow-<version>-amd64.dmg` for Intel and `build/macos/Tomorrow-<version>-arm64.dmg` for Apple Silicon, each containing `Tomorrow.app` with its Finder icon and an Applications shortcut |
+| `make build-windows` | `build/windows/Tomorrow API Client.exe` for Windows x64, with the icon embedded |
+| `make package-macos` | `build/macos/Tomorrow-<version>-amd64.dmg` for Intel and `build/macos/Tomorrow-<version>-arm64.dmg` for Apple Silicon, each containing `Tomorrow API Client.app` with its Finder icon and an Applications shortcut |
 | `make package-linux-deb` | `build/tomorrow_<version>_amd64.deb` with the desktop entry and icon theme assets |
 
 The macOS packaging step applies and verifies an ad hoc signature on each app bundle, then verifies each disk image and checks the signature again on the mounted app. Public downloads still require Developer ID signing and Apple notarization to pass Gatekeeper.
 
+### iPad
+
+Requirements: macOS with Xcode and an iPadOS Simulator runtime, Go 1.27, and Node.js 24. Run `make install`, then either:
+
+- **Simulator:** run `make build-ipados`. The app is written to `build/ios/Build/Products/Release-iphonesimulator/Tomorrow.app`. Install it on a booted simulator with `xcrun simctl install booted <path>`.
+- **iPad:** run `make install-ios` to build, sign, and install the app on your iPad over Wi-Fi or USB. First add your Apple account in Xcode, pair the iPad with this Mac, enable **Developer Mode** on the iPad, and keep both on the same network. Automatic signing may register the app and the device in your developer account. The team comes from your Apple Development certificate; set `IOS_TEAM` to use another one, `IOS_DEVICE` when more than one iPad is paired, and `IOS_BUNDLE_ID` if `org.tomorrow.Tomorrow` is not available to your team.
+- **Xcode:** you can also open `src/ios/Tomorrow.xcodeproj`, choose your team under **Signing & Capabilities**, and run. Do not commit the team identifier that Xcode adds to the project.
+
+The project builds the frontend and the Go code itself. It targets iPadOS 16.4 or later on arm64. There is no packaged download, and it is not part of CI or `make release`.
+
+Differences from the desktop app:
+
+- Workspaces can live in the Tomorrow API Client folder under **On My iPad** in the Files app, or in another folder chosen with the folder picker. Deleting the app also deletes the workspaces in its own folder.
+- Postman exports open the share sheet. The exported file is not encrypted.
+- Files attached to a request body are temporary copies. Select them again if iPadOS has removed them.
+- iPadOS can suspend the app in the background, which may interrupt a running request. The workspace stays unlocked until the app is closed from the app switcher.
+
 ### Versioning and releases
 
-The current version is **1.0.2**. Tomorrow follows Semantic Versioning (`MAJOR.MINOR.PATCH`). Increment MAJOR for incompatible changes, MINOR for backward compatible features, and PATCH for backward compatible fixes.
+The current version is **1.0.2**. The iPad project keeps its own copy in `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION`; update both with the other version fields. Tomorrow follows Semantic Versioning (`MAJOR.MINOR.PATCH`). Increment MAJOR for incompatible changes, MINOR for backward compatible features, and PATCH for backward compatible fixes.
 
 Commit the release notes at `docs/releases/<tag>.md` before creating the tag. Push a version tag such as `v1.0.2` to run the release workflow. After all four packages build, GitHub Actions publishes a release using that Markdown file as its description. Tags such as `v1.0.2-rc.1` are published as prereleases. GitHub release downloads use `Tomorrow-<version>-<os>-<arch>.<extension>`.
 
@@ -81,7 +98,7 @@ New and clicked collections are selected in the sidebar without closing the open
 
 Drag the response divider or use the keyboard on the resize control to change the response panel height; use its toggle to minimize or restore it.
 
-Open **Settings** from the sidebar to choose English or Brazilian Portuguese, select the System, Light, Dark, or High contrast appearance, and set request timeouts from 10 to 120 seconds. Preferences are stored on this device. System appearance follows the operating system's light or dark setting and updates while the app is open. Requests use the system proxy settings. Workspaces are locked when the app closes; change the workspace password in Settings to re-encrypt its data.
+Open **Settings** from the sidebar to choose English or Brazilian Portuguese, select the System, Light, Dark, or High contrast appearance, and set request timeouts from 10 to 120 seconds. Preferences are stored on this device. System appearance follows the operating system's light or dark setting and updates while the app is open. Requests use the system proxy settings. Workspaces are locked when the app closes. On macOS, closing the window only hides it: click the Dock icon to show it again with the workspace still unlocked, or quit the app (Cmd+Q) to lock it. Change the workspace password in Settings to re-encrypt its data.
 
 HTTP requests identify the client with `User-Agent: Tomorrow/1.0.2`. A request-level `User-Agent` header can override the default.
 

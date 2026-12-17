@@ -1,0 +1,10 @@
+{
+  "fixed": { "file_version": "@VERSION@" },
+  "info": {
+    "0000": {
+      "ProductVersion": "@VERSION@",
+      "ProductName": "Tomorrow API Client",
+      "FileDescription": "Tomorrow API Client"
+    }
+  }
+}

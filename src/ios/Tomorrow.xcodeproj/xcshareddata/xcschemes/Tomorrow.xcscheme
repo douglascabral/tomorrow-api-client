@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Scheme version="1.7">
+  <BuildAction>
+    <BuildActionEntries>
+      <BuildActionEntry buildForRunning="YES" buildForArchiving="YES" buildForProfiling="YES">
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="AA0000000000000000000040" BuildableName="Tomorrow.app" BlueprintName="Tomorrow" ReferencedContainer="container:Tomorrow.xcodeproj"/>
+      </BuildActionEntry>
+    </BuildActionEntries>
+  </BuildAction>
+  <LaunchAction buildConfiguration="Release">
+    <BuildableProductRunnable>
+      <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="AA0000000000000000000040" BuildableName="Tomorrow.app" BlueprintName="Tomorrow" ReferencedContainer="container:Tomorrow.xcodeproj"/>
+    </BuildableProductRunnable>
+  </LaunchAction>
+  <ArchiveAction buildConfiguration="Release"/>
+</Scheme>

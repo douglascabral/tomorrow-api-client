@@ -6,6 +6,7 @@
 /src/frontend/coverage/
 /src/node_modules/
 build/
+xcuserdata/
 
 /src/frontend/storybook-static/
 .env

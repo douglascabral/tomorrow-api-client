@@ -8,7 +8,7 @@ import (
 	"io/fs"
 	"log"
 	"os"
-	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
@@ -23,6 +23,7 @@ import (
 var frontendAssets embed.FS
 
 const (
+	applicationName           = "Tomorrow API Client"
 	titlebarIconSize          = 16
 	smallApplicationIconSize  = 32
 	mediumApplicationIconSize = 48
@@ -140,19 +141,6 @@ func (s *WorkspaceService) SelectFiles() ([]string, error) {
 		return []string{}, nil
 	}
 	return paths, nil
-}
-
-func (s *WorkspaceService) SavePostmanExport(filename, contents string) error {
-	path, err := s.app.Dialog.SaveFileWithOptions(&application.SaveFileDialogOptions{
-		Title:    "Export Postman JSON",
-		Filename: filepath.Base(filename),
-	}).
-		AddFilter("JSON files", "*.json").
-		PromptForSingleSelection()
-	if err != nil || path == "" {
-		return err
-	}
-	return writePostmanExport(path, contents)
 }
 
 func writePostmanExport(path, contents string) error {
@@ -478,23 +466,28 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	app := application.New(application.Options{
-		Name:        "Tomorrow",
+	options := application.Options{
+		Name:        applicationName,
 		Description: "Offline-first HTTP API client",
 		Icon:        applicationIcon,
 		Linux:       application.LinuxOptions{ApplicationID: linuxApplicationID},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
 		},
-	})
+	}
+	configurePlatform(&options)
+	app := application.New(options)
 	app.RegisterService(application.NewService(&WorkspaceService{app: app}))
 	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title: "Tomorrow", Width: 1280, Height: 800, MinWidth: 960, MinHeight: 640,
+		Title: applicationName, Width: 1280, Height: 800, MinWidth: 960, MinHeight: 640,
 		Linux: application.LinuxWindow{Icon: titlebarIcon},
 	})
 	window.OnWindowEvent(events.Linux.WindowLoadFinished, func(_ *application.WindowEvent) {
 		setLinuxWindowIcon(window)
 	})
+	if runtime.GOOS == "darwin" {
+		hideOnClose(window)
+	}
 	window.Center()
 	window.Show()
 	if err := app.Run(); err != nil {

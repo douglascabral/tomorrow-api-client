@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Tomorrow
+Name=Tomorrow API Client
 Comment=Offline-first HTTP API client
 Exec=@EXEC_PATH@
 TryExec=@EXEC_PATH@
