@@ -1,9 +1,9 @@
-import { Call } from '@wailsio/runtime';
+import { Call, type CancellablePromise } from '@wailsio/runtime';
 
 export type Workspace = { path: string; name: string };
 export type KeyValueRow = { id: string; key: string; value: string; enabled: boolean; secret?: boolean };
 export type MultipartFileField = { id: string; name: string; paths: string[]; path?: string; enabled: boolean };
-export type Environment = { id: string; name: string; values: Record<string, string>; secretKeys?: string[] };
+export type Environment = { id: string; collectionId?: string; name: string; values: Record<string, string>; secretKeys?: string[] };
 export type RequestNode = { id: string; name: string; kind: 'collection' | 'folder' | 'request'; method?: string; url?: string; headers?: Record<string, string>; query?: Record<string, string>; headerRows?: KeyValueRow[]; queryRows?: KeyValueRow[]; authCredentials?: KeyValueRow[]; authType?: string; authToken?: string; authUsername?: string; authPassword?: string; bodyType?: string; filePath?: string; multipartFiles?: MultipartFileField[]; preRequestScript?: string; postResponseScript?: string; testScript?: string; body?: string; children?: RequestNode[] };
 export type HTTPResponse = { url?: string; statusCode: number; status: string; headers: Record<string, string>; body: string; durationMs: number; environment?: Record<string, string>; scriptResults?: Array<{ name: string; passed: boolean; error?: string }> };
 export type HistoryEntry = { name: string; method: string; url: string; status: number; timestamp: string; error?: string };
@@ -81,9 +81,10 @@ export const WorkspaceService = {
     if (api) { await api.SaveCollections(JSON.stringify(collections)); return; }
     return Call.ByName('main.WorkspaceService.SaveCollections', collections) as Promise<void>;
   },
-  SendRequest: async (request: { timeoutSeconds: number; name: string; method: string; url: string; headers: Record<string, string>; query: Record<string, string>; authType: string; authToken: string; authUsername: string; authPassword: string; environment: Record<string, string>; preRequestScript: string; postResponseScript: string; testScript: string; body: string; bodyType: string; filePath: string; multipartFiles: MultipartFileField[] }): Promise<HTTPResponse> => {
+  SendRequest: async (request: { timeoutSeconds: number; name: string; method: string; url: string; headers: Record<string, string>; query: Record<string, string>; authType: string; authToken: string; authUsername: string; authPassword: string; environment: Record<string, string>; preRequestScript: string; postResponseScript: string; testScript: string; body: string; bodyType: string; filePath: string; multipartFiles: MultipartFileField[] }, signal: AbortSignal): Promise<HTTPResponse> => {
     const api = mock();
-    if (api) return await api.SendRequest(JSON.stringify(request)) as HTTPResponse;
-    return Call.ByName('main.WorkspaceService.SendRequest', request) as Promise<HTTPResponse>;
+    if (api) return await api.SendRequest(JSON.stringify(request), signal) as HTTPResponse;
+    // Cancelling the call also cancels the context of the HTTP request in Go.
+    return (Call.ByName('main.WorkspaceService.SendRequest', request) as CancellablePromise<HTTPResponse>).cancelOn(signal);
   },
 };

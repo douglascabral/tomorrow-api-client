@@ -16,6 +16,7 @@
   export let onTabChange: (tab: string) => void = () => {};
   export let onLanguageChange: (language: string) => void = () => {};
   export let onRetry: () => void = () => {};
+  export let onCancel: () => void = () => {};
 
   const toolbarHeight = 52;
   const maximumAccessibleHeight = 1000;
@@ -55,7 +56,7 @@
     <button class="response-toggle" aria-label={translate($locale, minimized ? 'Restore response' : 'Minimize response')} onclick={toggleResponse}>{minimized ? '▴' : '▾'}</button>
     {#if response}<span>{response.status} · {response.durationMs} ms</span>{/if}
   </div>
-  {#if requestBusy}<p class="request-progress" role="status" aria-live="polite"><span class="loading-spinner" aria-hidden="true"></span>{translate($locale, 'Sending request…')}</p>{/if}
+  {#if requestBusy}<p class="request-progress" role="status" aria-live="polite"><span class="loading-spinner" aria-hidden="true"></span>{translate($locale, 'Sending request…')}<button class="save-button" onclick={onCancel}>{translate($locale, 'Cancel request')}</button></p>{/if}
   {#if !minimized}
   <div class="response-tabs">
     {#each responseTabs as tab}<button class:selected={responseTab === tab} onclick={() => onTabChange(tab)}>{translate($locale, tab)}</button>{/each}

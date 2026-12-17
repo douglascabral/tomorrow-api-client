@@ -74,10 +74,10 @@ type ScriptResult struct {
 	Error  string `json:"error,omitempty"`
 }
 
-func Send(input Request) (Response, error) {
+func Send(ctx context.Context, input Request) (Response, error) {
 	started := time.Now()
 	timeout := requestTimeout(input.TimeoutSeconds)
-	request, cleanup, err := newHTTPRequest(input)
+	request, cleanup, err := newHTTPRequest(ctx, input)
 	if err != nil {
 		return Response{}, err
 	}
@@ -90,12 +90,12 @@ func Send(input Request) (Response, error) {
 	return readResponse(response, started)
 }
 
-func newHTTPRequest(input Request) (*http.Request, func(), error) {
+func newHTTPRequest(parent context.Context, input Request) (*http.Request, func(), error) {
 	target, err := requestURL(input)
 	if err != nil {
 		return nil, func() {}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout(input.TimeoutSeconds))
+	ctx, cancel := context.WithTimeout(parent, requestTimeout(input.TimeoutSeconds))
 	body, contentType, closeBody, err := prepareBody(input)
 	if err != nil {
 		cancel()

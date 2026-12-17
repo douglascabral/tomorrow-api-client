@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"net/http"
 	"net/http/httptest"
@@ -99,7 +101,7 @@ func TestCollectionsPersistEditableHeaderAndQueryRows(t *testing.T) {
 
 func TestWorkspaceServicePersistsEnvironments(t *testing.T) {
 	service, _ := newWorkspaceService(t, "Environments")
-	expected := []Environment{{ID: "development", Name: "Development", Values: map[string]string{"baseUrl": "https://local.test"}}}
+	expected := []Environment{{ID: "development", CollectionID: "collection", Name: "Development", Values: map[string]string{"baseUrl": "https://local.test"}}}
 	if err := service.SaveEnvironments(expected); err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +144,7 @@ func TestWorkspaceServiceRunsScriptsAndRecordsHistory(t *testing.T) {
 	}))
 	defer server.Close()
 	service, path := newWorkspaceService(t, "Scripts")
-	result, err := service.SendRequest(requests.Request{
+	result, err := service.SendRequest(context.Background(), requests.Request{
 		Name: "Scripted", Method: http.MethodGet, URL: "http://invalid.local",
 		Environment:        map[string]string{"baseUrl": server.URL},
 		PreRequestScript:   `request.url = environment.baseUrl + "/scripted"`,
@@ -209,11 +211,26 @@ func TestWorkspaceServiceKeepsHTTPResponseWhenScriptFails(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) { writer.WriteHeader(http.StatusNoContent) }))
 	defer server.Close()
 	service, _ := newWorkspaceService(t, "Script failure")
-	result, err := service.SendRequest(requests.Request{Method: http.MethodGet, URL: server.URL, TestScript: `throw new Error("test failed")`})
+	result, err := service.SendRequest(context.Background(), requests.Request{Method: http.MethodGet, URL: server.URL, TestScript: `throw new Error("test failed")`})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if result.StatusCode != http.StatusNoContent || len(result.ScriptResults) != 1 || result.ScriptResults[0].Passed {
 		t.Fatalf("response = %#v", result)
+	}
+}
+
+func TestWorkspaceServiceStopsTheHTTPCallWhenCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		cancel()
+		<-request.Context().Done()
+	}))
+	defer server.Close()
+	service, _ := newWorkspaceService(t, "Cancel")
+	_, err := service.SendRequest(ctx, requests.Request{Method: http.MethodGet, URL: server.URL})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled", err)
 	}
 }

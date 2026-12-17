@@ -98,6 +98,7 @@ async function openHistory(page: Page) {
 
 async function openEnvironments(page: Page) {
   await enterExistingWorkspace(page);
+  await clickButton(page, 'Add collection');
   await page.getByRole('button', { name: 'Environments', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Environments' })).toBeVisible();
 }
@@ -301,6 +302,9 @@ test('opens settings and changes the application language', async ({ page }) => 
 
 test('appearance preference switches themes and persists locally', async ({ page }) => {
   await openSettings(page);
+  await page.getByRole('button', { name: 'Collections', exact: true }).click();
+  await clickButton(page, 'Add collection');
+  await clickButton(page, 'Settings');
   await selectTheme(page, 'Appearance', 'Light', 'light');
   await expectClientBackground(page, 'rgb(246, 248, 251)');
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('tomorrow.settings.v1') ?? '{}').theme)).toBe('light');
@@ -815,8 +819,8 @@ test('imports a Postman environment and exports it from the workspace', async ({
   await setPostmanEnvironmentFile(page, 'qa.postman_environment.json', 'baseUrl', 'https://qa.example.test');
   await page.getByRole('dialog', { name: 'Review import' }).getByRole('button', { name: 'Import', exact: true }).click();
   await page.getByRole('combobox', { name: 'Items to export' }).click();
-  await expect(page.getByRole('option', { name: 'QA' })).toBeVisible();
-  await page.getByRole('option', { name: 'QA' }).click();
+  await expect(page.getByRole('option', { name: 'New collection / QA' })).toBeVisible();
+  await page.getByRole('option', { name: 'New collection / QA' }).click();
   const exported = await exportPostmanJSON(page, 'QA.postman_environment.json') as { name: string; values: Array<{ key: string; value: string; enabled: boolean; type: string }> };
   expect(exported.name).toBe('QA');
   expect(exported.values).toContainEqual({ key: 'baseUrl', value: 'https://qa.example.test', enabled: true, type: 'default' });
@@ -1149,4 +1153,180 @@ test.describe('on a touch screen', () => {
       await expect(url).toHaveAttribute(name, value);
     }
   });
+});
+
+async function addCollectionWithRequest(page: Page, name: string) {
+  await clickButton(page, 'Add collection');
+  await chooseTreeAction(page, 'New collection', 'Rename');
+  await page.getByLabel('Item name').fill(name);
+  await clickButton(page, 'Rename');
+  await chooseTreeAction(page, name, 'Add request');
+  await chooseTreeAction(page, 'New request', 'Rename');
+  await page.getByLabel('Item name').fill(`Request of ${name}`);
+  await clickButton(page, 'Rename');
+  await clickButton(page, 'Save');
+}
+
+async function openSavedRequest(page: Page, name: string) {
+  await page.locator('.tree-item').filter({ hasText: name }).click();
+}
+
+async function storedEnvironments(page: Page) {
+  return page.evaluate(async () => {
+    const collections = await window.__TOMORROW_API__!.Collections();
+    const environments = await window.__TOMORROW_API__!.Environments() as Array<{ name: string; collectionId?: string; values: Record<string, string> }>;
+    return environments.map((environment) => ({
+      collection: collections.find((item) => item.id === environment.collectionId)?.name ?? '',
+      name: environment.name,
+      values: environment.values,
+    }));
+  });
+}
+
+async function recordSentURLs(page: Page) {
+  await page.evaluate(() => {
+    const api = window.__TOMORROW_API__!;
+    const original = api.SendRequest;
+    const urls: string[] = [];
+    Object.assign(window, { sentURLs: urls });
+    api.SendRequest = async (requestJSON) => {
+      urls.push((JSON.parse(requestJSON) as { url: string }).url);
+      return original(requestJSON);
+    };
+  });
+}
+
+async function sentURLs(page: Page) {
+  return page.evaluate(() => (window as unknown as { sentURLs: string[] }).sentURLs);
+}
+
+async function holdRequestsUntilCancelled(page: Page) {
+  await page.evaluate(() => {
+    const api = window.__TOMORROW_API__!;
+    const calls = { started: 0, aborted: 0 };
+    Object.assign(window, { heldCalls: calls });
+    api.SendRequest = ((_request: string, signal?: AbortSignal) => new Promise((_resolve, reject) => {
+      calls.started += 1;
+      signal?.addEventListener('abort', () => { calls.aborted += 1; reject(new Error('canceled')); });
+    })) as typeof api.SendRequest;
+  });
+}
+
+async function heldCalls(page: Page) {
+  return page.evaluate(() => (window as unknown as { heldCalls: { started: number; aborted: number } }).heldCalls);
+}
+
+test('keeps environment variables separate for each collection', async ({ page }) => {
+  await enterExistingWorkspace(page);
+  await addCollectionWithRequest(page, 'Billing');
+  await createEnvironmentVariable(page, 'Staging', 'baseUrl', 'https://billing.example.test');
+  await fillRequestURL(page, '{{baseUrl}}/invoices');
+  await clickButton(page, 'Save');
+  await addCollectionWithRequest(page, 'Users');
+  await page.locator('.client-toolbar').getByRole('button', { name: 'Development' }).click();
+  await expect(page.getByRole('menuitemradio', { name: 'Staging' })).toHaveCount(0);
+  await page.getByRole('menuitemradio', { name: 'Development' }).click();
+  await recordSentURLs(page);
+  await sendRequest(page, '{{baseUrl}}/users');
+  await openSavedRequest(page, 'Request of Billing');
+  await expect(page.locator('.client-toolbar').getByRole('button', { name: 'Staging' })).toBeVisible();
+  await clickButton(page, 'Send →');
+  await expect.poll(() => sentURLs(page)).toEqual(['{{baseUrl}}/users', 'https://billing.example.test/invoices']);
+});
+
+test('runs a collection with its own variables while another request is open', async ({ page }) => {
+  await enterExistingWorkspace(page);
+  await addCollectionWithRequest(page, 'Billing');
+  await createEnvironmentVariable(page, 'Staging', 'baseUrl', 'https://billing.example.test');
+  await fillRequestURL(page, '{{baseUrl}}/invoices');
+  await clickButton(page, 'Save');
+  await addCollectionWithRequest(page, 'Users');
+  await recordSentURLs(page);
+  await chooseTreeAction(page, 'Billing', 'Run collection');
+  await expect.poll(() => sentURLs(page)).toEqual(['https://billing.example.test/invoices']);
+});
+
+test('copies environments shared by the whole workspace into every collection', async ({ page }) => {
+  await page.evaluate(async () => {
+    const api = window.__TOMORROW_API__!;
+    await api.SaveCollections(JSON.stringify([{ id: 'a', name: 'Billing', kind: 'collection', children: [] }, { id: 'b', name: 'Users', kind: 'collection', children: [] }]));
+    await api.SaveEnvironments(JSON.stringify([{ id: 'legacy', name: 'Production', values: { token: 'abc' } }]));
+  });
+  await enterExistingWorkspace(page);
+  await expect.poll(() => storedEnvironments(page)).toEqual([
+    { collection: 'Billing', name: 'Production', values: { token: 'abc' } },
+    { collection: 'Users', name: 'Production', values: { token: 'abc' } },
+  ]);
+});
+
+test('duplicates and deletes environments together with their collection', async ({ page }) => {
+  await enterExistingWorkspace(page);
+  await addCollectionWithRequest(page, 'Billing');
+  await createEnvironmentVariable(page, 'Staging', 'baseUrl', 'https://billing.example.test');
+  await chooseTreeAction(page, 'Billing', 'Duplicate');
+  await expect.poll(async () => (await storedEnvironments(page)).map((item) => `${item.collection}/${item.name}`)).toEqual(['Billing/Development', 'Billing/Staging', 'Billing copy/Development', 'Billing copy/Staging']);
+  await chooseTreeAction(page, 'Billing copy', 'Delete');
+  await clickButton(page, 'Delete item');
+  await expect.poll(async () => (await storedEnvironments(page)).map((item) => item.collection)).toEqual(['Billing', 'Billing']);
+});
+
+test('manages the environments of the chosen collection', async ({ page }) => {
+  await enterExistingWorkspace(page);
+  await addCollectionWithRequest(page, 'Billing');
+  await addCollectionWithRequest(page, 'Users');
+  await page.getByRole('button', { name: 'Environments', exact: true }).click();
+  await chooseOption(page, 'Collection', 'Billing');
+  await page.getByRole('button', { name: 'Add variable' }).click();
+  await page.getByLabel('Variable key 1').fill('baseUrl');
+  await page.getByLabel('Variable value 1').fill('https://billing.example.test');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect.poll(() => storedEnvironments(page)).toEqual([
+    { collection: 'Billing', name: 'Development', values: { baseUrl: 'https://billing.example.test' } },
+    { collection: 'Users', name: 'Development', values: {} },
+  ]);
+});
+
+test('imports a Postman collection as a single collection', async ({ page }) => {
+  await enterExistingWorkspace(page);
+  await page.getByRole('button', { name: 'Import and export' }).click();
+  await page.getByLabel('Import Postman file').setInputFiles({
+    name: 'payments.postman_collection.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ info: { name: 'Payments', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' }, item: [{ name: 'Auth', item: [] }, { name: 'Health', request: { method: 'GET', url: 'https://api.example.test/health' } }] })),
+  });
+  await page.getByRole('dialog', { name: 'Review import' }).getByRole('button', { name: 'Import', exact: true }).click();
+  await expect.poll(() => page.evaluate(async () => (await window.__TOMORROW_API__!.Collections()).map((item) => item.name))).toEqual(['Payments']);
+});
+
+test('cancels a request that is in progress', async ({ page }) => {
+  await prepareRequest(page, 'https://api.example.test/slow');
+  await holdRequestsUntilCancelled(page);
+  await clickButton(page, 'Send →');
+  await clickButton(page, 'Cancel request');
+  await expect(page.getByRole('alert')).toHaveText('Request canceled.');
+  await expect(page.getByRole('button', { name: 'Send →' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Cancel request' })).toHaveCount(0);
+  expect(await heldCalls(page)).toEqual({ started: 1, aborted: 1 });
+});
+
+test('cancels a collection run without sending the remaining requests', async ({ page }) => {
+  await createRequest(page);
+  await chooseTreeAction(page, 'New collection', 'Add request');
+  await holdRequestsUntilCancelled(page);
+  await chooseTreeAction(page, 'New collection', 'Run collection');
+  await clickButton(page, 'Cancel request');
+  await expect(page.getByText('New request · Canceled')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Cancel request' })).toHaveCount(0);
+  expect(await heldCalls(page)).toEqual({ started: 1, aborted: 1 });
+});
+
+test('keeps the variables of a collection moved into another one', async ({ page }) => {
+  await enterExistingWorkspace(page);
+  await addCollectionWithRequest(page, 'Billing');
+  await createEnvironmentVariable(page, 'Staging', 'baseUrl', 'https://billing.example.test');
+  await addCollectionWithRequest(page, 'Users');
+  await chooseTreeAction(page, 'Billing', 'Move to…');
+  await chooseOption(page, 'Move destination', 'Users');
+  await clickButton(page, 'Move request');
+  await expect.poll(async () => (await storedEnvironments(page)).map((item) => `${item.collection}/${item.name}`)).toEqual(['Users/Development', 'Users/Development (Billing)', 'Users/Staging']);
 });

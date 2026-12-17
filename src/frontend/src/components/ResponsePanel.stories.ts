@@ -21,4 +21,5 @@ const response = {
 export const JSONResponse: Story = { args: { response, requestHeaders: { 'Content-Type': 'application/json', Authorization: 'Bearer ••••••••' }, requestLine: 'GET /users HTTP/1.1', requestURL: 'https://api.example.test/users' } };
 export const RequestTimeline: Story = { args: { response, requestLine: 'GET /users HTTP/1.1', requestURL: 'https://api.example.test/users', responseTab: 'Timeline' } };
 export const HTMLPreview: Story = { args: { response: { ...response, headers: { 'Content-Type': 'text/html' }, body: '<h1>Example</h1>' }, responseTab: 'Preview' } };
+export const SendingRequest: Story = { args: { requestBusy: true, onCancel: () => {} } };
 export const FailedRequest: Story = { args: { requestError: 'Connection failed.', onRetry: () => {} } };

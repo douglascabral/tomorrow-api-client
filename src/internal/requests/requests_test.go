@@ -1,6 +1,7 @@
 package requests
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -25,7 +26,7 @@ func TestSendReturnsResponseAndRequestData(t *testing.T) {
 		writer.WriteHeader(http.StatusCreated)
 		_, _ = writer.Write([]byte(`{"ok":true}`))
 	})
-	response, err := Send(Request{Method: http.MethodPost, URL: serverURL, Headers: map[string]string{"X-Test": "yes"}})
+	response, err := Send(context.Background(), Request{Method: http.MethodPost, URL: serverURL, Headers: map[string]string{"X-Test": "yes"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +46,7 @@ func TestSendEncodesURLFormBody(t *testing.T) {
 		}
 		writer.WriteHeader(http.StatusNoContent)
 	})
-	_, err := Send(Request{Method: http.MethodPost, URL: serverURL, BodyType: "Form URL-encoded", Body: "name=Ada Lovelace"})
+	_, err := Send(context.Background(), Request{Method: http.MethodPost, URL: serverURL, BodyType: "Form URL-encoded", Body: "name=Ada Lovelace"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +76,7 @@ func TestSendStreamsBinaryFileBody(t *testing.T) {
 		}
 		writer.WriteHeader(http.StatusNoContent)
 	})
-	_, err = Send(Request{Method: http.MethodPut, URL: serverURL, BodyType: "Binary file", FilePath: file.Name()})
+	_, err = Send(context.Background(), Request{Method: http.MethodPut, URL: serverURL, BodyType: "Binary file", FilePath: file.Name()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +92,7 @@ func TestSendEncodesMultipartTextFields(t *testing.T) {
 		}
 		writer.WriteHeader(http.StatusNoContent)
 	})
-	_, err := Send(Request{Method: http.MethodPost, URL: serverURL, BodyType: "Multipart", Body: `{"name":"Ada"}`})
+	_, err := Send(context.Background(), Request{Method: http.MethodPost, URL: serverURL, BodyType: "Multipart", Body: `{"name":"Ada"}`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,14 +131,14 @@ func TestSendEncodesNamedMultipartFileFields(t *testing.T) {
 		}
 		writer.WriteHeader(http.StatusNoContent)
 	})
-	_, err := Send(Request{Method: http.MethodPost, URL: serverURL, BodyType: "Multipart", MultipartFiles: []MultipartFile{{Name: "avatar", Paths: []string{path, secondPath}}}})
+	_, err := Send(context.Background(), Request{Method: http.MethodPost, URL: serverURL, BodyType: "Multipart", MultipartFiles: []MultipartFile{{Name: "avatar", Paths: []string{path, secondPath}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestSendRejectsNonHTTPURL(t *testing.T) {
-	if _, err := Send(Request{URL: "file:///tmp/private"}); err != ErrInvalidURL {
+	if _, err := Send(context.Background(), Request{URL: "file:///tmp/private"}); err != ErrInvalidURL {
 		t.Fatalf("error = %v", err)
 	}
 }
@@ -152,7 +153,7 @@ func TestSendAppliesQueryAndBearerAuthentication(t *testing.T) {
 		}
 		writer.WriteHeader(http.StatusNoContent)
 	})
-	response, err := Send(Request{Method: http.MethodGet, URL: serverURL, Query: map[string]string{"page": "2"}, BearerToken: "private-token"})
+	response, err := Send(context.Background(), Request{Method: http.MethodGet, URL: serverURL, Query: map[string]string{"page": "2"}, BearerToken: "private-token"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +179,7 @@ func TestSendUserAgent(t *testing.T) {
 				}
 				writer.WriteHeader(http.StatusNoContent)
 			})
-			if _, err := Send(Request{Method: http.MethodGet, URL: serverURL, Headers: test.headers}); err != nil {
+			if _, err := Send(context.Background(), Request{Method: http.MethodGet, URL: serverURL, Headers: test.headers}); err != nil {
 				t.Fatal(err)
 			}
 		})

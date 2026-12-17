@@ -15,6 +15,7 @@
   import MultipartFileTable from './components/MultipartFileTable.svelte';
   import ResponsePanel from './components/ResponsePanel.svelte';
   import SettingsScreen from './components/SettingsScreen.svelte';
+  import { copyEnvironments, rootCollection, syncEnvironments } from './environments';
   import { DEFAULT_REQUEST_TIMEOUT_SECONDS, REQUEST_TIMEOUT_OPTIONS, DEFAULT_THEME_PREFERENCE, isThemePreference, type AppliedTheme, type ThemePreference } from './settings';
   import { WorkspaceService, type Environment, type HistoryEntry, type HTTPResponse, type KeyValueRow, type MultipartFileField, type RequestNode } from './workspace-api';
 
@@ -120,9 +121,11 @@
   let duplicateEnvironmentID = '';
   let managementEnvironmentID = '';
   let managementRows: KeyValueRow[] = [];
+  let managementCollectionID = '';
+  function showCollectionEnvironments(collectionID: string) { managementCollectionID = collectionID; showEnvironment(environmentsOf(collectionID)[0]?.id ?? ''); }
   function showEnvironment(id: string) { managementEnvironmentID = id; const environment = environments.find((item) => item.id === id); managementRows = rowsFromMap(environment?.values ?? {}).map((row) => ({ ...row, secret: environment?.secretKeys?.includes(row.key) ?? false })); }
   async function saveManagementEnvironment() { const next = environments.map((item) => item.id === managementEnvironmentID ? { ...item, values: valuesFromRows(managementRows), secretKeys: managementRows.filter((row) => row.enabled && row.secret && row.key.trim()).map((row) => row.key.trim()) } : item); await WorkspaceService.SaveEnvironments(next); environments = next; }
-  async function openManagement(view: 'environments' | 'transfer' | 'settings') { if (!await saveOrDiscardDraft()) return; managementView = view; historyVisible = false; if (view === 'environments') showEnvironment(activeEnvironmentID || environments[0]?.id || ''); }
+  async function openManagement(view: 'environments' | 'transfer' | 'settings') { if (!await saveOrDiscardDraft()) return; managementView = view; historyVisible = false; if (view === 'environments') { managementCollectionID = currentCollection?.id ?? ''; showEnvironment(activeEnvironment?.id ?? ''); } }
   async function changeWorkspacePassword(event: SubmitEvent) {
     event.preventDefault(); settingsError = '';
     try {
@@ -139,7 +142,18 @@
   let moveDestinations: RequestNode[] = [];
   let moveTargetID = '';
   let environments: Environment[] = [];
-  let activeEnvironmentID = '';
+  let chosenEnvironments: Record<string, string> = {};
+  let environmentsLoaded = false;
+  let dialogCollectionID = '';
+  let importCollectionID = '';
+  let importingEnvironment = false;
+  let requestController: AbortController | null = null;
+  let runningCollection = false;
+  $: currentCollection = rootCollection(collections, activeRequest?.id ?? selectedTreeID) ?? collections[0];
+  $: activeEnvironment = chosenEnvironment(currentCollection?.id, environments, chosenEnvironments);
+  $: variables = activeEnvironment?.values ?? {};
+  $: collectionOptions = collections.map((collection) => ({ value: collection.id, label: collection.name }));
+  $: environmentOptions = collections.flatMap((collection) => environments.filter((item) => item.collectionId === collection.id).map((item) => ({ value: item.id, label: `${collection.name} / ${item.name}` })));
   let environmentMenuOpen = false;
 
   onMount(() => {
@@ -170,10 +184,10 @@
   }
 
   async function removeEnvironment(id: string) {
-    if (environments.length < 2) { requestError = tr('Keep at least one environment.'); return; }
+    const collectionID = environments.find((item) => item.id === id)?.collectionId ?? '';
+    if (environmentsOf(collectionID).length < 2) { requestError = tr('Keep at least one environment.'); return; }
     environments = environments.filter((item) => item.id !== id);
     await WorkspaceService.SaveEnvironments(environments);
-    if (activeEnvironmentID === id) activeEnvironmentID = environments[0].id;
   }
 
   async function exportPostmanJSON(filename: string, data: unknown) {
@@ -186,18 +200,6 @@
     await exportPostmanJSON(`${environment.name}.postman_environment.json`, { name: environment.name, values });
   }
 
-  async function importEnvironment(event: Event) {
-    const input = event.currentTarget as HTMLInputElement;
-    const file = input.files?.[0]; if (!file) return;
-    try {
-      const parsed = JSON.parse(await file.text()) as { name?: string; values?: Array<{ key?: string; value?: unknown; enabled?: boolean }> };
-      if (!parsed.name || !Array.isArray(parsed.values)) throw new Error('invalid');
-      const environment: Environment = { id: newID(), name: parsed.name, values: Object.fromEntries(parsed.values.filter((v) => v.enabled !== false && v.key).map((v) => [v.key!, String(v.value ?? '')])) };
-      environments = [...environments, environment]; await WorkspaceService.SaveEnvironments(environments); activeEnvironmentID = environment.id;
-    } catch { requestError = tr('Could not import this Postman environment.'); }
-    input.value = '';
-  }
-
   async function exportCollection() {
     const item = (node: RequestNode): Record<string, unknown> => node.kind === 'request'
       ? { name: node.name, request: { method: node.method ?? 'GET', url: node.url ?? '', header: Object.entries(node.headers ?? {}).map(([key, value]) => ({ key, value })), body: { mode: 'raw', raw: node.body ?? '' } } }
@@ -206,7 +208,7 @@
     await exportPostmanJSON('tomorrow.postman_collection.json', data);
   }
 
-  async function choosePostmanFile(event: Event) { const input = event.currentTarget as HTMLInputElement; const file = input.files?.[0]; input.value = ''; if (!file) return; try { const data = JSON.parse(await file.text()); if (data.info?.schema?.includes('/collection/v2.1.0/') && Array.isArray(data.item)) importSummary = `${data.info.name} · ${data.item.length} items`; else if (data.name && Array.isArray(data.values)) importSummary = `${data.name} · ${data.values.length} variables`; else throw new Error('format'); pendingImport = file; } catch { requestError = tr('Could not import this Postman file.'); } }
+  async function choosePostmanFile(event: Event) { const input = event.currentTarget as HTMLInputElement; const file = input.files?.[0]; input.value = ''; if (!file) return; try { const data = JSON.parse(await file.text()); if (data.info?.schema?.includes('/collection/v2.1.0/') && Array.isArray(data.item)) importSummary = `${data.info.name} · ${data.item.length} items`; else if (data.name && Array.isArray(data.values)) importSummary = `${data.name} · ${data.values.length} variables`; else throw new Error('format'); importingEnvironment = !data.info; importCollectionID = currentCollection?.id ?? ''; if (importingEnvironment && !importCollectionID) { requestError = tr('Create a collection before importing an environment.'); return; } pendingImport = file; } catch { requestError = tr('Could not import this Postman file.'); } }
   async function importPostmanFile() {
     const file = pendingImport; if (!file) return; pendingImport = null;
     try {
@@ -217,10 +219,10 @@
           const req = entry.request ?? {}; const url = typeof req.url === 'string' ? req.url : req.url?.raw ?? '';
           return { id: newID(), name: String(entry.name ?? tr('New request')), kind: 'request', method: String(req.method ?? 'GET'), url, headers: Object.fromEntries((req.header ?? []).filter((h: {disabled?: boolean; key: string}) => !h.disabled).map((h: {key: string; value: string}) => [h.key, h.value])), body: req.body?.raw ?? '' };
         });
-        collections = [...collections, ...convert(data.item ?? [])]; await WorkspaceService.SaveCollections(collections);
+        await persistCollections([...collections, { id: newID(), name: String(data.info.name ?? tr('Collection')), kind: 'collection', children: convert(data.item ?? []) }]);
       } else if (data.name && Array.isArray(data.values)) {
-        const imported: Environment = { id: newID(), name: data.name, values: Object.fromEntries(data.values.filter((v: {enabled?: boolean; key?: string}) => v.enabled !== false && v.key).map((v: {key: string; value: unknown}) => [v.key, String(v.value ?? '')])) };
-        environments = [...environments, imported]; await WorkspaceService.SaveEnvironments(environments); activeEnvironmentID = imported.id;
+        const imported: Environment = { id: newID(), collectionId: importCollectionID, name: data.name, values: Object.fromEntries(data.values.filter((v: {enabled?: boolean; key?: string}) => v.enabled !== false && v.key).map((v: {key: string; value: unknown}) => [v.key, String(v.value ?? '')])) };
+        environments = [...environments, imported]; await WorkspaceService.SaveEnvironments(environments); chooseEnvironment(importCollectionID, imported.id);
       } else throw new Error('format');
     } catch { requestError = tr('Could not import this Postman file.'); }
   }
@@ -253,17 +255,30 @@
     return Object.fromEntries(rows.filter((row) => row.enabled && row.key.trim()).map((row) => [row.key.trim(), row.value]));
   }
 
-  function selectedEnvironment(): Environment | undefined {
-    return environments.find((item) => item.id === activeEnvironmentID);
+  function environmentsOf(collectionID: string): Environment[] {
+    return environments.filter((item) => item.collectionId === collectionID);
   }
 
-  function resolveEnvironmentValue(value: string): string {
-    const values = selectedEnvironment()?.values ?? {};
+  function chosenEnvironment(collectionID: string | undefined, all: Environment[], chosen: Record<string, string>): Environment | undefined {
+    const owned = all.filter((item) => collectionID && item.collectionId === collectionID);
+    return owned.find((item) => item.id === chosen[collectionID ?? '']) ?? owned[0];
+  }
+
+  // Reads the current state directly so it is up to date before Svelte reacts.
+  function environmentFor(nodeID: string | undefined): Environment | undefined {
+    return chosenEnvironment(rootCollection(collections, nodeID)?.id, environments, chosenEnvironments);
+  }
+
+  function chooseEnvironment(collectionID: string, environmentID: string) {
+    chosenEnvironments = { ...chosenEnvironments, [collectionID]: environmentID };
+  }
+
+  function resolveEnvironmentValue(value: string, values: Record<string, string> = environmentFor(activeRequest?.id)?.values ?? {}): string {
     return value.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (placeholder, key: string) => values[key.trim()] ?? placeholder);
   }
 
-  function resolveEnvironmentValues(values: Record<string, string>): Record<string, string> {
-    return Object.fromEntries(Object.entries(values).map(([key, value]) => [key, resolveEnvironmentValue(value)]));
+  function resolveEnvironmentValues(values: Record<string, string>, environmentValues?: Record<string, string>): Record<string, string> {
+    return Object.fromEntries(Object.entries(values).map(([key, value]) => [key, resolveEnvironmentValue(value, environmentValues)]));
   }
 
   function addAuthCredential() {
@@ -286,26 +301,38 @@
     try {
       collections = await WorkspaceService.Collections();
       const firstRequest = visit(collections).find((row) => row.node.kind === 'request')?.node;
-      if (firstRequest) selectRequest(firstRequest);
+      if (firstRequest) await selectRequest(firstRequest);
       else { activeRequest = null; selectedTreeID = ''; }
-    } catch { requestError = tr('Could not load collections.'); }
+      return true;
+    } catch { requestError = tr('Could not load collections.'); return false; }
   }
 
   async function loadEnvironments() {
     try {
       environments = await WorkspaceService.Environments();
-      if (!environments.length) {
-        environments = [{ id: newID(), name: tr('Development'), values: {} }];
-        await WorkspaceService.SaveEnvironments(environments);
-      }
-      activeEnvironmentID = environments[0].id;
+      environmentsLoaded = true;
     } catch {
       requestError = tr('Could not load environments.');
     }
   }
 
+  // Environments are only reconciled when both lists are known to be complete.
+  async function loadWorkspaceData() {
+    const [collectionsLoaded] = await Promise.all([loadCollections(), loadEnvironments()]);
+    if (collectionsLoaded) await reconcileEnvironments();
+  }
+
+  async function reconcileEnvironments() {
+    if (!environmentsLoaded) return;
+    const next = syncEnvironments(collections, environments, tr('Development'), newID);
+    if (next === environments) return;
+    environments = next;
+    try { await WorkspaceService.SaveEnvironments(next); }
+    catch { requestError = tr('Could not save collection changes.'); }
+  }
+
   function selectEnvironment(id: string) {
-    activeEnvironmentID = id;
+    if (currentCollection) chooseEnvironment(currentCollection.id, id);
     environmentMenuOpen = false;
   }
 
@@ -377,20 +404,23 @@
     dialogError = '';
     environmentRows = [];
     duplicateEnvironmentID = '';
+    dialogCollectionID = (managementView === 'environments' ? managementCollectionID : currentCollection?.id) ?? '';
     dialogKind = 'environment';
   }
 
   async function saveEnvironment() {
     const name = dialogName.trim();
     if (!name) { dialogError = tr('Enter an environment name.'); return; }
-    if (environments.some((item) => item.id !== editingEnvironmentID && item.name.toLowerCase() === name.toLowerCase())) {
+    if (environmentsOf(dialogCollectionID).some((item) => item.id !== editingEnvironmentID && item.name.toLowerCase() === name.toLowerCase())) {
       dialogError = tr('An environment with this name already exists.');
       return;
     }
-    const environment = { id: editingEnvironmentID || newID(), name, values: duplicateEnvironmentID ? { ...(environments.find((item) => item.id === duplicateEnvironmentID)?.values ?? {}) } : valuesFromRows(environmentRows) };
+    const source = environments.find((item) => item.id === duplicateEnvironmentID);
+    const environment = { id: editingEnvironmentID || newID(), collectionId: dialogCollectionID, name, secretKeys: source?.secretKeys, values: source ? { ...source.values } : valuesFromRows(environmentRows) };
     environments = editingEnvironmentID ? environments.map((item) => item.id === editingEnvironmentID ? environment : item) : [...environments, environment];
     await WorkspaceService.SaveEnvironments(environments);
-    activeEnvironmentID = environment.id;
+    chooseEnvironment(dialogCollectionID, environment.id);
+    if (managementView === 'environments') showEnvironment(environment.id);
     dialogKind = null;
     editingEnvironmentID = '';
   }
@@ -472,7 +502,8 @@
   async function persistCollections(next: RequestNode[]) {
     collections = next;
     try { await WorkspaceService.SaveCollections(next); }
-    catch { requestError = tr('Could not save collection changes.'); }
+    catch { requestError = tr('Could not save collection changes.'); return; }
+    await reconcileEnvironments();
   }
 
   async function addCollection() {
@@ -507,7 +538,10 @@
     const insert = (nodes: RequestNode[]): RequestNode[] => nodes.flatMap((node) => node.id === target.id
       ? [node, copy]
       : [{ ...node, children: insert(node.children ?? []) }]);
+    const copies = collections.some((node) => node.id === target.id) ? copyEnvironments(environments, target.id, copy.id, newID) : [];
+    environments = [...environments, ...copies];
     await persistCollections(insert(collections));
+    if (copies.length) await WorkspaceService.SaveEnvironments(environments);
   }
 
   function moveNode(target: RequestNode) {
@@ -577,28 +611,45 @@
     if (moved) await persistCollections(next);
   }
 
+  function startSending(): AbortController {
+    requestController = new AbortController();
+    requestBusy = true;
+    return requestController;
+  }
+
+  function cancelRequest() {
+    requestController?.abort();
+  }
+
+  async function saveScriptEnvironment(environmentID: string, values: Record<string, string>) {
+    const updated = environments.map((environment) => environment.id === environmentID ? { ...environment, values } : environment);
+    await WorkspaceService.SaveEnvironments(updated);
+    environments = updated;
+  }
+
   async function runCollection(collection: RequestNode) {
     if (!await saveOrDiscardDraft()) return;
-    requestBusy = true; runResults = [];
-    const runEnvironmentID = activeEnvironmentID;
+    const controller = startSending();
+    runResults = []; runningCollection = true;
+    const runEnvironmentID = environmentFor(collection.id)?.id;
     const requests = visit([collection]).map(({ node }) => node).filter((node) => node.kind === 'request');
     for (const item of requests) {
+      if (controller.signal.aborted) break;
+      const values = environments.find((environment) => environment.id === runEnvironmentID)?.values ?? {};
+      const resolve = (value: string) => resolveEnvironmentValue(value, values);
       try {
         const result = await WorkspaceService.SendRequest({
           timeoutSeconds: appSettings.timeoutSeconds,
-          name: item.name, method: item.method ?? 'GET', url: resolveEnvironmentValue(item.url ?? ''), headers: resolveEnvironmentValues({ ...(item.headers ?? {}), ...valuesFromRows(item.authCredentials ?? []) }), query: resolveEnvironmentValues(item.query ?? {}),
-          authType: item.authType ?? 'none', authToken: resolveEnvironmentValue(item.authToken ?? ''), authUsername: resolveEnvironmentValue(item.authUsername ?? ''), authPassword: resolveEnvironmentValue(item.authPassword ?? ''),
-          environment: selectedEnvironment()?.values ?? {}, body: resolveEnvironmentValue(item.body ?? ''), bodyType: item.bodyType ?? 'JSON', filePath: item.filePath ?? '', multipartFiles: (item.multipartFiles ?? []).map((row) => ({ ...row, paths: row.paths ?? (row.path ? [row.path] : []) })).filter((row) => row.enabled && row.name.trim() && row.paths.length), preRequestScript: item.preRequestScript ?? '', postResponseScript: item.postResponseScript ?? '', testScript: item.testScript ?? '',
-        });
-        if (result.environment && runEnvironmentID) {
-          const updatedEnvironments = environments.map((environment) => environment.id === runEnvironmentID ? { ...environment, values: result.environment! } : environment);
-          await WorkspaceService.SaveEnvironments(updatedEnvironments);
-          environments = updatedEnvironments;
-        }
+          name: item.name, method: item.method ?? 'GET', url: resolve(item.url ?? ''), headers: resolveEnvironmentValues({ ...(item.headers ?? {}), ...valuesFromRows(item.authCredentials ?? []) }, values), query: resolveEnvironmentValues(item.query ?? {}, values),
+          authType: item.authType ?? 'none', authToken: resolve(item.authToken ?? ''), authUsername: resolve(item.authUsername ?? ''), authPassword: resolve(item.authPassword ?? ''),
+          environment: values, body: resolve(item.body ?? ''), bodyType: item.bodyType ?? 'JSON', filePath: item.filePath ?? '', multipartFiles: (item.multipartFiles ?? []).map((row) => ({ ...row, paths: row.paths ?? (row.path ? [row.path] : []) })).filter((row) => row.enabled && row.name.trim() && row.paths.length), preRequestScript: item.preRequestScript ?? '', postResponseScript: item.postResponseScript ?? '', testScript: item.testScript ?? '',
+        }, controller.signal);
+        if (result.environment && runEnvironmentID) await saveScriptEnvironment(runEnvironmentID, result.environment);
         runResults = [...runResults, { name: item.name, status: result.status }];
-      } catch { runResults = [...runResults, { name: item.name, status: tr('Failed') }]; }
+      } catch { runResults = [...runResults, { name: item.name, status: controller.signal.aborted ? tr('Canceled') : tr('Failed') }]; }
     }
-    requestBusy = false;
+    if (requestController !== controller) return;
+    requestBusy = false; runningCollection = false;
   }
 
   function removeNode(id: string) {
@@ -652,34 +703,39 @@
   }
 
   async function sendRequest() {
-    const requestEnvironmentID = activeEnvironmentID;
-    requestBusy = true; requestError = ''; response = null;
+    const environment = environmentFor(activeRequest?.id);
+    const values = environment?.values ?? {};
+    const resolve = (value: string) => resolveEnvironmentValue(value, values);
+    const resolveAll = (entries: Record<string, string>) => resolveEnvironmentValues(entries, values);
+    const controller = startSending();
+    requestError = ''; response = null;
     try {
       await saveRequest();
+      if (controller.signal.aborted) throw new Error('canceled');
       const query = valuesFromRows(queryRows);
-      const headers = resolveEnvironmentValues(requestHeaders(resolveEnvironmentValues(valuesFromRows(headerRows))));
+      const headers = resolveAll(requestHeaders(resolveAll(valuesFromRows(headerRows))));
       const outgoingHeaders: Record<string, string> = { 'User-Agent': 'Tomorrow/1.0.2', ...headers };
       if (bodyType === 'JSON' && draft.body && !Object.keys(outgoingHeaders).some((key) => key.toLowerCase() === 'content-type')) outgoingHeaders['Content-Type'] = 'application/json';
       if (bodyType === 'Text' && draft.body && !Object.keys(outgoingHeaders).some((key) => key.toLowerCase() === 'content-type')) outgoingHeaders['Content-Type'] = 'text/plain; charset=utf-8';
       if (bodyType === 'Form URL-encoded' && !Object.keys(outgoingHeaders).some((key) => key.toLowerCase() === 'content-type')) outgoingHeaders['Content-Type'] = 'application/x-www-form-urlencoded';
-      if (authType === 'bearer' && authToken) outgoingHeaders.Authorization = `Bearer ${resolveEnvironmentValue(authToken)}`;
-      if (authType === 'basic' && authUsername) outgoingHeaders.Authorization = `Basic ${btoa(`${resolveEnvironmentValue(authUsername)}:${resolveEnvironmentValue(authPassword)}`)}`;
+      if (authType === 'bearer' && authToken) outgoingHeaders.Authorization = `Bearer ${resolve(authToken)}`;
+      if (authType === 'basic' && authUsername) outgoingHeaders.Authorization = `Basic ${btoa(`${resolve(authUsername)}:${resolve(authPassword)}`)}`;
       sentRequestHeaders = outgoingHeaders;
-      sentRequestURL = resolveEnvironmentValue(draft.url);
+      sentRequestURL = resolve(draft.url);
       try {
         const parsed = new URL(sentRequestURL);
-        Object.entries(resolveEnvironmentValues(query)).forEach(([key, value]) => parsed.searchParams.set(key, value));
+        Object.entries(resolveAll(query)).forEach(([key, value]) => parsed.searchParams.set(key, value));
         sentRequestURL = parsed.toString();
         sentRequestLine = `${draft.method} ${parsed.pathname}${parsed.search} HTTP/1.1`;
       } catch { sentRequestLine = `${draft.method} ${sentRequestURL} HTTP/1.1`; }
-      response = await WorkspaceService.SendRequest({ ...draft, timeoutSeconds: appSettings.timeoutSeconds, url: resolveEnvironmentValue(draft.url), body: resolveEnvironmentValue(draft.body), headers, query: resolveEnvironmentValues(query), authType, authToken: resolveEnvironmentValue(authToken), authUsername: resolveEnvironmentValue(authUsername), authPassword: resolveEnvironmentValue(authPassword), environment: selectedEnvironment()?.values ?? {}, preRequestScript, postResponseScript, testScript, bodyType, filePath, multipartFiles: multipartFiles.map((row) => ({ ...row, paths: row.paths ?? (row.path ? [row.path] : []) })).filter((row) => row.enabled && row.name.trim() && row.paths.length) });
-      if (response.environment && requestEnvironmentID) {
-        const updatedEnvironments = environments.map((environment) => environment.id === requestEnvironmentID ? { ...environment, values: response!.environment! } : environment);
-        await WorkspaceService.SaveEnvironments(updatedEnvironments);
-        environments = updatedEnvironments;
-      }
-    } catch (cause) { requestError = tr(String(cause).includes('absolute HTTP URL') ? 'Enter a valid HTTP or HTTPS URL.' : 'Request failed. Check the URL and try again.'); }
-    finally { requestBusy = false; }
+      response = await WorkspaceService.SendRequest({ ...draft, timeoutSeconds: appSettings.timeoutSeconds, url: resolve(draft.url), body: resolve(draft.body), headers, query: resolveAll(query), authType, authToken: resolve(authToken), authUsername: resolve(authUsername), authPassword: resolve(authPassword), environment: values, preRequestScript, postResponseScript, testScript, bodyType, filePath, multipartFiles: multipartFiles.map((row) => ({ ...row, paths: row.paths ?? (row.path ? [row.path] : []) })).filter((row) => row.enabled && row.name.trim() && row.paths.length) }, controller.signal);
+      if (response.environment && environment) await saveScriptEnvironment(environment.id, response.environment);
+    } catch (cause) {
+      if (requestController !== controller) return;
+      if (controller.signal.aborted) requestError = tr('Request canceled.');
+      else requestError = tr(String(cause).includes('absolute HTTP URL') ? 'Enter a valid HTTP or HTTPS URL.' : 'Request failed. Check the URL and try again.');
+    }
+    finally { if (requestController === controller) requestBusy = false; }
   }
 
   async function chooseRequestFile() {
@@ -871,16 +927,20 @@
     password = '';
     confirmation = '';
     screen = 'ready';
-    void loadCollections();
-    void loadEnvironments();
+    void loadWorkspaceData();
   }
 
   async function changeWorkspace() {
     if (!await saveOrDiscardDraft()) return;
+    requestController?.abort();
+    requestController = null;
+    requestBusy = false;
+    runningCollection = false;
     opened = null;
     collections = [];
     environments = [];
-    activeEnvironmentID = '';
+    environmentsLoaded = false;
+    chosenEnvironments = {};
     environmentMenuOpen = false;
     activeRequest = null;
     selectedTreeID = '';
@@ -973,31 +1033,32 @@
         {/if}
       </aside>
       <div class:management-main={managementView !== 'collections'} class:history-open={managementView === 'collections' && historyVisible} class="client-main">
-        {#if managementView === 'collections'}<header class="client-toolbar"><span>{activeRequest ? `${draft.method}  ${draft.name}` : tr('Collections')}</span><div class="environment-control"><button class="environment-switch" aria-label={environments.find((item) => item.id === activeEnvironmentID)?.name ?? tr('Environment')} aria-expanded={environmentMenuOpen} onclick={() => environmentMenuOpen = !environmentMenuOpen}>{environments.find((item) => item.id === activeEnvironmentID)?.name ?? tr('Environment')} ▾</button>{#if environmentMenuOpen}<div class="environment-menu" role="menu" aria-label={tr('Environments')}>{#each environments as environment (environment.id)}<button role="menuitemradio" aria-checked={activeEnvironmentID === environment.id} onclick={() => selectEnvironment(environment.id)}>{environment.name}</button>{/each}<button class="environment-create" role="menuitem" onclick={startEnvironmentCreation}>＋ {tr('New environment')}</button></div>{/if}</div></header>
+        {#if managementView === 'collections'}<header class="client-toolbar"><span>{activeRequest ? `${draft.method}  ${draft.name}` : tr('Collections')}</span><div class="environment-control"><button class="environment-switch" aria-label={activeEnvironment?.name ?? tr('Environment')} aria-expanded={environmentMenuOpen} disabled={!currentCollection} onclick={() => environmentMenuOpen = !environmentMenuOpen}>{activeEnvironment?.name ?? tr('Environment')} ▾</button>{#if environmentMenuOpen}<div class="environment-menu" role="menu" aria-label={tr('Environments')}>{#each environments.filter((item) => item.collectionId === currentCollection?.id) as environment (environment.id)}<button role="menuitemradio" aria-checked={activeEnvironment?.id === environment.id} onclick={() => selectEnvironment(environment.id)}>{environment.name}</button>{/each}<button class="environment-create" role="menuitem" onclick={startEnvironmentCreation}>＋ {tr('New environment')}</button></div>{/if}</div></header>
         {:else if managementView === 'environments'}
-          <section class="management-page"><div class="management-heading"><div><h1>{tr('Environments')}</h1><p>{tr('Switch API values without changing your requests.')}</p></div><button class="send-button management-action" onclick={startEnvironmentCreation}>＋ {tr('New environment')}</button></div>
-            <div class="environment-layout"><div class="environment-list"><strong>{tr('YOUR ENVIRONMENTS')}</strong>{#each environments as environment (environment.id)}<button class:chosen={managementEnvironmentID === environment.id} onclick={() => showEnvironment(environment.id)}>{environment.name}</button>{/each}<button class="add-environment" onclick={startEnvironmentCreation}>＋ {tr('Add environment')}</button></div>
-            <div class="environment-editor">{#if environments.find((item) => item.id === managementEnvironmentID)}<div class="environment-editor-heading"><div><h2>{environments.find((item) => item.id === managementEnvironmentID)?.name}</h2><p>{tr('Stored in this workspace')}</p></div><button aria-label={tr('Delete environment')} onclick={() => environmentToDelete = managementEnvironmentID}>×</button></div><KeyValueTable showTypes ariaLabel={tr('Environment variables')} itemName={tr('Variable')} addLabel={tr('Add variable')} rows={managementRows} onChange={(rows) => managementRows = rows} /><div class="environment-footer"><span>{tr('Values stay encrypted in this workspace.')}</span><button class="save-button" onclick={saveManagementEnvironment}>{tr('Save changes')}</button></div>{/if}</div></div>
+          <section class="management-page"><div class="management-heading"><div><h1>{tr('Environments')}</h1><p>{tr('Switch API values without changing your requests.')}</p></div><button class="send-button management-action" disabled={!collections.length} onclick={startEnvironmentCreation}>＋ {tr('New environment')}</button></div>
+            {#if !collections.length}<p class="history-empty">{tr('Create a collection to manage its environments.')}</p>{:else}<div class="environment-collection"><span>{tr('Collection')}</span><Select id="environment-collection" label={tr('Collection')} className="full-width-select" value={managementCollectionID} options={collectionOptions} onChange={showCollectionEnvironments} /></div>
+            <div class="environment-layout"><div class="environment-list"><strong>{tr('YOUR ENVIRONMENTS')}</strong>{#each environments.filter((item) => item.collectionId === managementCollectionID) as environment (environment.id)}<button class:chosen={managementEnvironmentID === environment.id} onclick={() => showEnvironment(environment.id)}>{environment.name}</button>{/each}<button class="add-environment" onclick={startEnvironmentCreation}>＋ {tr('Add environment')}</button></div>
+            <div class="environment-editor">{#if environments.find((item) => item.id === managementEnvironmentID)}<div class="environment-editor-heading"><div><h2>{environments.find((item) => item.id === managementEnvironmentID)?.name}</h2><p>{tr('Stored in this workspace')}</p></div><button aria-label={tr('Delete environment')} onclick={() => environmentToDelete = managementEnvironmentID}>×</button></div><KeyValueTable showTypes ariaLabel={tr('Environment variables')} itemName={tr('Variable')} addLabel={tr('Add variable')} rows={managementRows} onChange={(rows) => managementRows = rows} /><div class="environment-footer"><span>{tr('Values stay encrypted in this workspace.')}</span><button class="save-button" onclick={saveManagementEnvironment}>{tr('Save changes')}</button></div>{/if}</div></div>{/if}
           </section>
         {:else if managementView === 'transfer'}
-          <section class="management-page"><div class="management-heading"><div><h1>{tr('Import and export')}</h1><p>{tr('Move collections and environments using a local file.')}</p></div></div><div class="transfer-grid"><div class="transfer-card"><span class="transfer-icon">↓</span><h2>{tr('Import from Postman')}</h2><p>{tr('Bring in a collection or environment. Review it before adding it to your workspace.')}</p><label class="transfer-drop">{tr('Choose a Postman JSON file')}<input aria-label={tr('Import Postman file')} type="file" accept="application/json,.json" onchange={choosePostmanFile} /></label></div><div class="transfer-card"><span class="transfer-icon">↑</span><h2>{tr('Export to Postman')}</h2><p>{tr('Choose what to export and save a JSON file on this device.')}</p><label for="export-selection">{tr('Items to export')}</label><Select id="export-selection" label={tr('Items to export')} className="full-width-select" value={exportSelection} options={[{ value: 'collections', label: tr('Collections') }, ...environments.map((environment) => ({ value: environment.id, label: environment.name }))]} onChange={(value) => exportSelection = value} /><label for="export-format">{tr('Format')}</label><Select id="export-format" label={tr('Format')} className="full-width-select" value="Postman JSON" options={[{ value: 'Postman JSON', label: 'Postman JSON' }]} /><button class="send-button management-action" onclick={() => { if (exportSelection === 'collections') exportCollection(); else { const environment = environments.find((item) => item.id === exportSelection); if (environment) exportEnvironment(environment); } }}>{tr('Export file')}</button></div></div></section>
+          <section class="management-page"><div class="management-heading"><div><h1>{tr('Import and export')}</h1><p>{tr('Move collections and environments using a local file.')}</p></div></div><div class="transfer-grid"><div class="transfer-card"><span class="transfer-icon">↓</span><h2>{tr('Import from Postman')}</h2><p>{tr('Bring in a collection or environment. Review it before adding it to your workspace.')}</p><label class="transfer-drop">{tr('Choose a Postman JSON file')}<input aria-label={tr('Import Postman file')} type="file" accept="application/json,.json" onchange={choosePostmanFile} /></label></div><div class="transfer-card"><span class="transfer-icon">↑</span><h2>{tr('Export to Postman')}</h2><p>{tr('Choose what to export and save a JSON file on this device.')}</p><label for="export-selection">{tr('Items to export')}</label><Select id="export-selection" label={tr('Items to export')} className="full-width-select" value={exportSelection} options={[{ value: 'collections', label: tr('Collections') }, ...environmentOptions]} onChange={(value) => exportSelection = value} /><label for="export-format">{tr('Format')}</label><Select id="export-format" label={tr('Format')} className="full-width-select" value="Postman JSON" options={[{ value: 'Postman JSON', label: 'Postman JSON' }]} /><button class="send-button management-action" onclick={() => { if (exportSelection === 'collections') exportCollection(); else { const environment = environments.find((item) => item.id === exportSelection); if (environment) exportEnvironment(environment); } }}>{tr('Export file')}</button></div></div></section>
         {:else}
           <SettingsScreen locale={$locale} timeoutSeconds={appSettings.timeoutSeconds} themePreference={appSettings.theme} onLocaleChange={changeLocale} onTimeoutChange={(seconds) => { appSettings.timeoutSeconds = seconds; saveSettings(); }} onThemeChange={changeTheme} onChangePassword={() => { settingsError = ''; changingPassword = true; }} />
         {/if}
         {#if managementView === 'collections'}{#if historyVisible}<section class="history-view" aria-labelledby="history-title"><div class="history-heading"><div><h1 id="history-title">{tr('History')}</h1><p>{tr('Your recent requests, stored in this workspace.')}</p></div><button class="history-clear" disabled={!requestHistory.length} onclick={() => dialogKind = 'clear-history'}>{tr('Clear history')}</button></div>{#if historyError}<p class="history-error" role="alert">{historyError}</p>{/if}{#if requestHistory.length}<div class="history-list" aria-label={tr('Recent requests')}>{#each requestHistory as item, index (`${item.timestamp}-${index}`)}<div class="history-item"><button class="history-entry" onclick={() => { historyVisible = false; }}><span class="history-method method-{item.method.toLowerCase()}">{item.method}</span><span class="history-summary">{item.name} · {item.status || item.error}<small>{item.method} {item.url}</small><small>{new Date(item.timestamp).toLocaleString()}</small></span></button><button class="history-remove" aria-label={tr('Remove {name} from history', { name: item.name })} onclick={() => { historyEntryToRemove = { index, name: item.name }; dialogKind = 'remove-history'; }}>×</button></div>{/each}</div>{:else}<p class="history-empty">{tr('No requests yet.')}</p>{/if}</section>
-        {:else if runResults.length}<section class="history-view"><div class="history-heading"><h1>{tr('Collection run')}</h1><button class="save-button" onclick={() => runResults = []}>{tr('Back to collections')}</button></div>{#each runResults as result (`${result.name}-${result.status}`)}<p class="history-item">{result.name} · {result.status}</p>{/each}</section>
+        {:else if runResults.length || runningCollection}<section class="history-view"><div class="history-heading"><h1>{tr('Collection run')}</h1>{#if runningCollection}<button class="save-button" onclick={cancelRequest}>{tr('Cancel request')}</button>{:else}<button class="save-button" onclick={() => runResults = []}>{tr('Back to collections')}</button>{/if}</div>{#each runResults as result (`${result.name}-${result.status}`)}<p class="history-item">{result.name} · {result.status}</p>{/each}</section>
         {:else if activeRequest}
           <div class="request-editor">
             <div class="editor-heading"><input aria-label={tr('Request name')} bind:value={draft.name} /><div><button class="code-action" aria-label={tr('Generate code')} title={tr('Generate code')} onclick={generateCode}>&lt;/&gt;</button><button class="save-button" disabled={requestBusy || savingBusy} aria-busy={savingBusy} onclick={saveRequest}>{savingBusy ? tr('Saving…') : saved ? tr('Saved') : tr('Save')}</button></div></div>
-            <div class="send-row"><Select id="http-method" label={tr('HTTP method')} className="method-select" value={draft.method} options={['GET','POST','PUT','PATCH','DELETE','HEAD','OPTIONS'].map((method) => ({ value: method, label: method }))} onChange={(value) => draft.method = value} /><div class="request-url-field"><input id="request-url-input" aria-label={tr('Request URL')} placeholder="https://api.example.com/resource" bind:value={draft.url} oninput={trackURLVariableInput} />{#if urlVariablePrefix !== null}{#each Object.keys(selectedEnvironment()?.values ?? {}).filter((key) => key.toLowerCase().includes((urlVariablePrefix ?? '').toLowerCase())) as variable}<button type="button" class="variable-suggestion" style={`left: ${urlSuggestionOffset}px`} onmousedown={(event) => event.preventDefault()} onpointerdown={(event) => { event.preventDefault(); insertURLVariable(variable); }} onclick={() => insertURLVariable(variable)}>{`{{${variable}}}`}</button>{/each}{/if}</div><button class="send-button" disabled={requestBusy} aria-busy={requestBusy} onclick={sendRequest}>{requestBusy ? tr('Sending…') : tr('Send →')}</button></div><datalist id="environment-variable-suggestions">{#each Object.keys(selectedEnvironment()?.values ?? {}) as variable}<option value={`{{${variable}}}`}>{variable}</option>{/each}</datalist>
+            <div class="send-row"><Select id="http-method" label={tr('HTTP method')} className="method-select" value={draft.method} options={['GET','POST','PUT','PATCH','DELETE','HEAD','OPTIONS'].map((method) => ({ value: method, label: method }))} onChange={(value) => draft.method = value} /><div class="request-url-field"><input id="request-url-input" aria-label={tr('Request URL')} placeholder="https://api.example.com/resource" bind:value={draft.url} oninput={trackURLVariableInput} />{#if urlVariablePrefix !== null}{#each Object.keys(variables).filter((key) => key.toLowerCase().includes((urlVariablePrefix ?? '').toLowerCase())) as variable}<button type="button" class="variable-suggestion" style={`left: ${urlSuggestionOffset}px`} onmousedown={(event) => event.preventDefault()} onpointerdown={(event) => { event.preventDefault(); insertURLVariable(variable); }} onclick={() => insertURLVariable(variable)}>{`{{${variable}}}`}</button>{/each}{/if}</div><button class="send-button" disabled={requestBusy} aria-busy={requestBusy} onclick={sendRequest}>{requestBusy ? tr('Sending…') : tr('Send →')}</button></div><datalist id="environment-variable-suggestions">{#each Object.keys(variables) as variable}<option value={`{{${variable}}}`}>{variable}</option>{/each}</datalist>
             <div class="editor-tabs">{#each ['Params','Headers','Auth','Body','Pre-request','Post-response','Tests'] as tab}<button class:selected={requestTab === tab} onclick={() => requestTab = tab}>{tr(tab)}</button>{/each}</div>
-            {#if requestTab === 'Params'}<section class="request-table-panel"><div class="request-table-title">{tr('QUERY PARAMETERS')} <span>{queryRows.filter((row) => row.enabled && row.key.trim()).length}{tr(' enabled')}</span></div><KeyValueTable ariaLabel="Query parameters" itemName="Parameter" addLabel="Add parameter" rows={queryRows} suggestions={Object.keys(selectedEnvironment()?.values ?? {}).map((key) => `{{${key}}}`)} onChange={(rows) => queryRows = rows} /></section>
-            {:else if requestTab === 'Headers'}<section class="request-table-panel"><div class="request-table-title">{tr('REQUEST HEADERS')} <span>{headerRows.filter((row) => row.enabled && row.key.trim()).length}{tr(' enabled')}</span></div><KeyValueTable ariaLabel="Request headers" itemName="Header" addLabel="Add header" rows={headerRows} suggestions={Object.keys(selectedEnvironment()?.values ?? {}).map((key) => `{{${key}}}`)} onChange={(rows) => headerRows = rows} /></section>
+            {#if requestTab === 'Params'}<section class="request-table-panel"><div class="request-table-title">{tr('QUERY PARAMETERS')} <span>{queryRows.filter((row) => row.enabled && row.key.trim()).length}{tr(' enabled')}</span></div><KeyValueTable ariaLabel="Query parameters" itemName="Parameter" addLabel="Add parameter" rows={queryRows} suggestions={Object.keys(variables).map((key) => `{{${key}}}`)} onChange={(rows) => queryRows = rows} /></section>
+            {:else if requestTab === 'Headers'}<section class="request-table-panel"><div class="request-table-title">{tr('REQUEST HEADERS')} <span>{headerRows.filter((row) => row.enabled && row.key.trim()).length}{tr(' enabled')}</span></div><KeyValueTable ariaLabel="Request headers" itemName="Header" addLabel="Add header" rows={headerRows} suggestions={Object.keys(variables).map((key) => `{{${key}}}`)} onChange={(rows) => headerRows = rows} /></section>
             {:else if requestTab === 'Auth'}<div class="auth-panel"><div class="auth-type-row"><label for="auth-type">{tr('AUTHENTICATION TYPE')}</label><Select id="auth-type" label={tr('Authentication type')} className="auth-type-select" value={authType} options={[{ value: 'none', label: tr('No authentication') }, { value: 'bearer', label: tr('Bearer token') }, { value: 'basic', label: tr('Basic auth') }]} onChange={(value) => authType = value} /></div>{#if authType !== 'none'}<table class="auth-credentials" aria-label={tr('Authentication credentials')}><thead><tr><th>{tr('Field')}</th><th>{tr('Value')}</th><th></th></tr></thead><tbody>{#if authType === 'bearer'}<tr><th scope="row">{tr('Token')}</th><td><input aria-label={tr('Bearer token')} list="environment-variable-suggestions" type="password" bind:value={authToken} /></td><td><button aria-label={tr('Clear token')} onclick={() => pendingCredentialRemoval = () => { authToken = ''; }}>×</button></td></tr><tr><th scope="row">{tr('Add to')}</th><td colspan="2">{tr('Authorization header')}</td></tr>{:else}<tr><th scope="row">{tr('Username')}</th><td><input id="auth-username" list="environment-variable-suggestions" aria-label={tr('Username')} bind:value={authUsername} /></td><td></td></tr><tr><th scope="row">{tr('Password')}</th><td><input id="auth-password" list="environment-variable-suggestions" aria-label={tr('Password')} type="password" bind:value={authPassword} /></td><td></td></tr>{/if}{#each authCredentialRows as credential, index (credential.id)}<tr><th scope="row"><input list="environment-variable-suggestions" aria-label={tr('Credential key {number}', { number: index + 1 })} value={credential.key} oninput={(event) => updateAuthCredential(credential.id, 'key', event.currentTarget.value)} /></th><td><input list="environment-variable-suggestions" aria-label={tr('Credential value {number}', { number: index + 1 })} value={credential.value} oninput={(event) => updateAuthCredential(credential.id, 'value', event.currentTarget.value)} /></td><td><input type="checkbox" aria-label={tr('Enable credential {number}', { number: index + 1 })} checked={credential.enabled} onchange={(event) => updateAuthCredential(credential.id, 'enabled', event.currentTarget.checked)} /><button aria-label={tr('Remove credential {number}', { number: index + 1 })} onclick={() => pendingCredentialRemoval = () => removeAuthCredential(credential.id)}>×</button></td></tr>{/each}</tbody></table><button class="key-value-add" onclick={addAuthCredential}>＋ {tr('Add credential')}</button>{/if}</div>
             {:else if requestTab === 'Pre-request'}<label class="body-label" for="pre-request-script">{tr('JavaScript · runs before sending')}</label><p class="script-help">{tr('Pre-request help')}</p><textarea id="pre-request-script" class="body-editor" placeholder={'const payload = JSON.parse(request.body || "{}");\nconst userId = payload.userId || environment.userId;\nif (userId) request.headers["X-User-Id"] = String(userId);'} bind:value={preRequestScript}></textarea>
             {:else if requestTab === 'Post-response'}<label class="body-label" for="post-response-script">{tr('JavaScript · runs after response')}</label><p class="script-help">{tr('Post-response help')}</p><textarea id="post-response-script" class="body-editor" placeholder={'const data = JSON.parse(response.body || "{}");\nif (data.access_token) environment.accessToken = String(data.access_token);'} bind:value={postResponseScript}></textarea>
             {:else if requestTab === 'Tests'}<label class="body-label" for="test-script">{tr('JavaScript tests')}</label><p class="script-help">{tr('Tests help')}</p><textarea id="test-script" class="body-editor" placeholder={'const data = JSON.parse(response.body || "{}");\nif (response.status !== 200 || !data.id) {\n  throw new Error("Expected a successful response with an ID");\n}'} bind:value={testScript}></textarea>
-            {:else}<div class="body-label">{tr('Body type')} <Select id="body-type" label={tr('Body type')} className="body-type-select" value={bodyType} options={[{ value: 'JSON', label: 'JSON' }, { value: 'Text', label: tr('Text') }, { value: 'Form URL-encoded', label: tr('Form URL-encoded') }, { value: 'Multipart', label: 'Multipart' }, { value: 'Binary file', label: tr('Binary file') }]} onChange={(value) => bodyType = value} />{#if bodyType === 'JSON'}<button class="format-json" onclick={formatRequestJSON}>{tr('Format JSON')}</button>{/if}</div>{#if bodyType === 'Binary file'}<div class="file-picker"><button class="save-button" onclick={chooseRequestFile}>{tr('Choose file')}</button><span>{filePath || tr('No file selected')}</span></div>{:else}<textarea id="request-body-editor" class="body-editor" aria-label={tr('Request body')} placeholder={tr(bodyType === 'Multipart' ? 'JSON text fields, e.g. {"name":"Ada"}' : 'Enter request body')} value={draft.body} oninput={trackBodyVariableInput} spellcheck="false"></textarea>{#if bodyVariablePrefix !== null}{#each Object.keys(selectedEnvironment()?.values ?? {}).filter((key) => key.toLowerCase().includes((bodyVariablePrefix ?? '').toLowerCase())) as variable}<button type="button" class="variable-suggestion" onmousedown={(event) => event.preventDefault()} onpointerdown={(event) => { event.preventDefault(); insertBodyVariable(variable); }} onclick={() => insertBodyVariable(variable)}>{`{{${variable}}}`}</button>{/each}{/if}{#if bodyType === 'Multipart'}<MultipartFileTable rows={multipartFiles} onChange={(rows) => multipartFiles = rows} onChooseFile={chooseMultipartFile} />{/if}{/if}{/if}
+            {:else}<div class="body-label">{tr('Body type')} <Select id="body-type" label={tr('Body type')} className="body-type-select" value={bodyType} options={[{ value: 'JSON', label: 'JSON' }, { value: 'Text', label: tr('Text') }, { value: 'Form URL-encoded', label: tr('Form URL-encoded') }, { value: 'Multipart', label: 'Multipart' }, { value: 'Binary file', label: tr('Binary file') }]} onChange={(value) => bodyType = value} />{#if bodyType === 'JSON'}<button class="format-json" onclick={formatRequestJSON}>{tr('Format JSON')}</button>{/if}</div>{#if bodyType === 'Binary file'}<div class="file-picker"><button class="save-button" onclick={chooseRequestFile}>{tr('Choose file')}</button><span>{filePath || tr('No file selected')}</span></div>{:else}<textarea id="request-body-editor" class="body-editor" aria-label={tr('Request body')} placeholder={tr(bodyType === 'Multipart' ? 'JSON text fields, e.g. {"name":"Ada"}' : 'Enter request body')} value={draft.body} oninput={trackBodyVariableInput} spellcheck="false"></textarea>{#if bodyVariablePrefix !== null}{#each Object.keys(variables).filter((key) => key.toLowerCase().includes((bodyVariablePrefix ?? '').toLowerCase())) as variable}<button type="button" class="variable-suggestion" onmousedown={(event) => event.preventDefault()} onpointerdown={(event) => { event.preventDefault(); insertBodyVariable(variable); }} onclick={() => insertBodyVariable(variable)}>{`{{${variable}}}`}</button>{/each}{/if}{#if bodyType === 'Multipart'}<MultipartFileTable rows={multipartFiles} onChange={(rows) => multipartFiles = rows} onChooseFile={chooseMultipartFile} />{/if}{/if}{/if}
           </div>
           <ResponsePanel
             {response}
@@ -1010,22 +1071,23 @@
             onTabChange={(tab) => responseTab = tab}
             onLanguageChange={updateCode}
             onRetry={sendRequest}
+            onCancel={cancelRequest}
           />
           {#if codeModalOpen}<div class="app-dialog-overlay code-modal-overlay" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) codeModalOpen = false; }}><dialog open class="code-modal" aria-modal="true" aria-labelledby="generated-code-title"><header><h2 id="generated-code-title">{tr('Generated code')}</h2><button class="response-toggle" aria-label={tr('Close')} onclick={() => codeModalOpen = false}>×</button></header><div class="code-language"><span>{tr('Language')}</span><Select id="code-language" label={tr('Code language')} className="language-select" value={codeLanguage} options={codeLanguages.map((language) => ({ value: language, label: language }))} onChange={(language) => { codeLanguage = language; updateCode(language); }} /></div><pre class="response-content">{code}</pre></dialog></div>{/if}
         {:else}<div class="empty-workspace"><h1>{tr('Your workspace is ready')}</h1><p>{tr('Create a collection to organize your requests.')}</p><button class="send-button" onclick={addCollection}>＋ {tr('New collection')}</button></div>{/if}
         {/if}
       </div>
       {#if movingNode}<div class="move-overlay"><dialog open class="move-dialog" aria-modal="true" aria-labelledby="move-title"><h2 id="move-title">{tr('Move {name}', { name: movingNode.name })}</h2><label for="move-destination">{tr('Destination')}</label><Select id="move-destination" label={tr('Move destination')} className="full-width-select" value={moveTargetID} options={moveDestinations.map((destination) => ({ value: destination.id, label: destination.name }))} onChange={(value) => moveTargetID = value} /><div class="move-actions"><button class="secondary" onclick={() => movingNode = null}>{tr('Cancel')}</button><button class="send-button" disabled={!moveTargetID} onclick={confirmMove}>{tr('Move request')}</button></div></dialog></div>{/if}
-      {#if environmentToDelete}<div class="app-dialog-overlay"><div class="app-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-environment-title"><h2 id="delete-environment-title">{tr('Delete environment')}</h2><p>{tr('Delete “{name}”?', {name: environments.find((item) => item.id === environmentToDelete)?.name ?? ''})}</p><div class="app-dialog-actions"><button class="secondary" onclick={() => environmentToDelete = ''}>{tr('Cancel')}</button><button class="danger-button" onclick={async () => { await removeEnvironment(environmentToDelete); environmentToDelete = ''; showEnvironment(environments[0]?.id ?? ''); }}>{tr('Delete')}</button></div></div></div>{/if}
+      {#if environmentToDelete}<div class="app-dialog-overlay"><div class="app-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-environment-title"><h2 id="delete-environment-title">{tr('Delete environment')}</h2><p>{tr('Delete “{name}”?', {name: environments.find((item) => item.id === environmentToDelete)?.name ?? ''})}</p><div class="app-dialog-actions"><button class="secondary" onclick={() => environmentToDelete = ''}>{tr('Cancel')}</button><button class="danger-button" onclick={async () => { await removeEnvironment(environmentToDelete); environmentToDelete = ''; showCollectionEnvironments(managementCollectionID); }}>{tr('Delete')}</button></div></div></div>{/if}
       {#if pendingCredentialRemoval}<div class="app-dialog-overlay"><div class="app-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-credential-title"><h2 id="delete-credential-title">{tr('Remove credential')}</h2><p>{tr('Remove this credential?')}</p><div class="app-dialog-actions"><button class="secondary" onclick={() => pendingCredentialRemoval = null}>{tr('Cancel')}</button><button class="danger-button" onclick={() => { pendingCredentialRemoval?.(); pendingCredentialRemoval = null; }}>{tr('Remove')}</button></div></div></div>{/if}
       {#if dialogKind === 'rename' && renameTarget}<div class="app-dialog-overlay"><div class="app-dialog" role="dialog" aria-modal="true" aria-labelledby="rename-dialog-title"><h2 id="rename-dialog-title">{tr('Rename item')}</h2><label for="item-name">{tr('Name')}</label><input id="item-name" aria-label={tr('Item name')} bind:value={dialogName} /><div class="app-dialog-actions"><button class="secondary" onclick={() => { dialogKind = null; renameTarget = null; }}>{tr('Cancel')}</button><button class="send-button" onclick={saveRename}>{tr('Rename')}</button></div></div></div>{/if}
-      {#if dialogKind === 'delete' && deleteTarget}<div class="app-dialog-overlay"><div class="app-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-dialog-title"><h2 id="delete-dialog-title">{tr('Delete item')}</h2><p>{tr('Delete “{name}” and its contents?', { name: deleteTarget.name })}</p><div class="app-dialog-actions"><button class="secondary" onclick={() => { dialogKind = null; deleteTarget = null; }}>{tr('Cancel')}</button><button class="danger-button" onclick={confirmDelete}>{tr('Delete item')}</button></div></div></div>{/if}
+      {#if dialogKind === 'delete' && deleteTarget}<div class="app-dialog-overlay"><div class="app-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-dialog-title"><h2 id="delete-dialog-title">{tr('Delete item')}</h2><p>{tr('Delete “{name}” and its contents?', { name: deleteTarget.name })}{#if collections.some((node) => node.id === deleteTarget?.id)} {tr('Its environments and variables will also be deleted.')}{/if}</p><div class="app-dialog-actions"><button class="secondary" onclick={() => { dialogKind = null; deleteTarget = null; }}>{tr('Cancel')}</button><button class="danger-button" onclick={confirmDelete}>{tr('Delete item')}</button></div></div></div>{/if}
       {#if dialogKind === 'unsaved'}<div class="app-dialog-overlay"><div class="app-dialog" role="dialog" aria-modal="true" aria-labelledby="unsaved-dialog-title"><h2 id="unsaved-dialog-title">{tr('Unsaved request')}</h2><p>{tr('Save changes before leaving this request?')}</p><div class="app-dialog-actions"><button class="secondary" onclick={() => resolveLeave('stay')}>{tr('Stay here')}</button><button class="danger-button" onclick={() => resolveLeave('discard')}>{tr('Discard changes')}</button><button class="send-button" onclick={() => resolveLeave('save')}>{tr('Save and continue')}</button></div></div></div>{/if}
       {#if dialogKind === 'clear-history'}<div class="app-dialog-overlay"><div class="app-dialog" role="dialog" aria-modal="true" aria-labelledby="clear-history-title"><h2 id="clear-history-title">{tr('Clear request history?')}</h2><p>{tr('This removes all {number} entries from this workspace.', { number: requestHistory.length })} {tr('This action cannot be undone.')}</p><div class="app-dialog-actions"><button class="secondary" onclick={() => dialogKind = null}>{tr('Cancel')}</button><button class="danger-button" onclick={clearHistory}>{tr('Clear history')}</button></div></div></div>{/if}
       {#if dialogKind === 'remove-history' && historyEntryToRemove}<div class="app-dialog-overlay"><div class="app-dialog" role="dialog" aria-modal="true" aria-labelledby="remove-history-title"><h2 id="remove-history-title">{tr('Remove history item?')}</h2><p>{tr('Remove “{name}” from history?', { name: historyEntryToRemove.name })} {tr('This action cannot be undone.')}</p><div class="app-dialog-actions"><button class="secondary" onclick={() => { dialogKind = null; historyEntryToRemove = null; }}>{tr('Cancel')}</button><button class="danger-button" onclick={confirmHistoryEntryRemoval}>{tr('Remove')}</button></div></div></div>{/if}
-      {#if pendingImport}<div class="app-dialog-overlay"><div class="app-dialog" role="dialog" aria-modal="true" aria-labelledby="import-review-title"><h2 id="import-review-title">{tr('Review import')}</h2><p>{pendingImport.name}</p><p>{importSummary}</p><p>{tr('Imported data stays in this workspace.')}</p><div class="app-dialog-actions"><button class="secondary" onclick={() => pendingImport = null}>{tr('Cancel')}</button><button class="send-button" onclick={importPostmanFile}>{tr('Import')}</button></div></div></div>{/if}
+      {#if pendingImport}<div class="app-dialog-overlay"><div class="app-dialog" role="dialog" aria-modal="true" aria-labelledby="import-review-title"><h2 id="import-review-title">{tr('Review import')}</h2><p>{pendingImport.name}</p><p>{importSummary}</p>{#if importingEnvironment}<label for="import-collection">{tr('Collection')}</label><Select id="import-collection" label={tr('Collection')} className="full-width-select" value={importCollectionID} options={collectionOptions} onChange={(value) => importCollectionID = value} />{/if}<p>{tr('Imported data stays in this workspace.')}</p><div class="app-dialog-actions"><button class="secondary" onclick={() => pendingImport = null}>{tr('Cancel')}</button><button class="send-button" onclick={importPostmanFile}>{tr('Import')}</button></div></div></div>{/if}
       {#if changingPassword}<div class="app-dialog-overlay"><div class="app-dialog" role="dialog" aria-modal="true" aria-labelledby="password-dialog-title"><h2 id="password-dialog-title">{tr('Change workspace password')}</h2><form onsubmit={changeWorkspacePassword}><label for="current-workspace-password">{tr('Current password')}</label><input id="current-workspace-password" type="password" bind:value={currentPassword} required /><label for="new-workspace-password">{tr('New password')}</label><input id="new-workspace-password" type="password" bind:value={newPassword} required /><label for="confirm-workspace-password">{tr('Confirm password')}</label><input id="confirm-workspace-password" type="password" bind:value={passwordConfirmation} required />{#if settingsError}<p class="dialog-error" role="alert">{settingsError}</p>{/if}<div class="app-dialog-actions"><button type="button" class="secondary" onclick={() => changingPassword = false}>{tr('Cancel')}</button><button type="submit" class="send-button">{tr('Save changes')}</button></div></form></div></div>{/if}
-      {#if dialogKind === 'environment'}<div class="app-dialog-overlay"><div class="app-dialog" role="dialog" aria-modal="true" aria-labelledby="environment-dialog-title"><h2 id="environment-dialog-title">{editingEnvironmentID ? tr('Edit environment') : tr('New environment')}</h2><label for="environment-name">{tr('Environment name')}</label><input id="environment-name" bind:value={dialogName} />{#if managementView === 'environments'}<label for="duplicate-environment">{tr('Start with values from')}</label><Select id="duplicate-environment" label={tr('Start with values from')} className="full-width-select" value={duplicateEnvironmentID} options={[{ value: '', label: tr('Blank environment') }, ...environments.map((environment) => ({ value: environment.id, label: environment.name }))]} onChange={(value) => duplicateEnvironmentID = value} />{:else}<KeyValueTable ariaLabel={tr('Environment variables')} itemName={tr('Variable')} addLabel={tr('Add variable')} rows={environmentRows} onChange={(rows) => environmentRows = rows} />{/if}{#if dialogError}<p class="dialog-error" role="alert">{dialogError}</p>{/if}<div class="app-dialog-actions"><button class="secondary" onclick={() => { dialogKind = null; editingEnvironmentID = ''; }}>{tr('Cancel')}</button><button class="send-button" onclick={saveEnvironment}>{editingEnvironmentID ? tr('Save') : tr('Create environment')}</button></div></div></div>{/if}
+      {#if dialogKind === 'environment'}<div class="app-dialog-overlay"><div class="app-dialog" role="dialog" aria-modal="true" aria-labelledby="environment-dialog-title"><h2 id="environment-dialog-title">{editingEnvironmentID ? tr('Edit environment') : tr('New environment')}</h2><label for="environment-name">{tr('Environment name')}</label><input id="environment-name" bind:value={dialogName} />{#if managementView === 'environments'}<label for="duplicate-environment">{tr('Start with values from')}</label><Select id="duplicate-environment" label={tr('Start with values from')} className="full-width-select" value={duplicateEnvironmentID} options={[{ value: '', label: tr('Blank environment') }, ...environmentOptions]} onChange={(value) => duplicateEnvironmentID = value} />{:else}<KeyValueTable ariaLabel={tr('Environment variables')} itemName={tr('Variable')} addLabel={tr('Add variable')} rows={environmentRows} onChange={(rows) => environmentRows = rows} />{/if}{#if dialogError}<p class="dialog-error" role="alert">{dialogError}</p>{/if}<div class="app-dialog-actions"><button class="secondary" onclick={() => { dialogKind = null; editingEnvironmentID = ''; }}>{tr('Cancel')}</button><button class="send-button" onclick={saveEnvironment}>{editingEnvironmentID ? tr('Save') : tr('Create environment')}</button></div></div></div>{/if}
     </section>
   {/if}
 {/key}</main>

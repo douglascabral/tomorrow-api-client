@@ -1,4 +1,10 @@
 const messages: Record<string, string> = {
+  'Cancel request': 'Cancel request',
+  'Request canceled.': 'Request canceled.',
+  'Canceled': 'Canceled',
+  'Create a collection to manage its environments.': 'Create a collection to manage its environments.',
+  'Create a collection before importing an environment.': 'Create a collection before importing an environment.',
+  'Its environments and variables will also be deleted.': 'Its environments and variables will also be deleted.',
   'Tomorrow · Workspace': 'Tomorrow · Workspace',
   'Start fresh with an encrypted local workspace.': 'Start fresh with an encrypted local workspace.',
   'Open existing': 'Open existing',

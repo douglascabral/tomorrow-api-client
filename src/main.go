@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -87,10 +88,11 @@ type KeyValueRow struct {
 }
 
 type Environment struct {
-	ID         string            `json:"id"`
-	Name       string            `json:"name"`
-	Values     map[string]string `json:"values"`
-	SecretKeys []string          `json:"secretKeys,omitempty"`
+	ID           string            `json:"id"`
+	CollectionID string            `json:"collectionId,omitempty"`
+	Name         string            `json:"name"`
+	Values       map[string]string `json:"values"`
+	SecretKeys   []string          `json:"secretKeys,omitempty"`
 }
 
 type RequestHistory struct {
@@ -286,7 +288,9 @@ func (s *WorkspaceService) SaveEnvironments(environments []Environment) error {
 	return workspace.Save(s.opened.Path, s.password, s.opened.Data)
 }
 
-func (s *WorkspaceService) SendRequest(input requests.Request) (requests.Response, error) {
+// SendRequest receives a context that the runtime cancels when the user cancels
+// the call in the interface.
+func (s *WorkspaceService) SendRequest(ctx context.Context, input requests.Request) (requests.Response, error) {
 	result := requests.Response{}
 	requestContext := requestMap(input)
 	scriptEnvironment := cloneStringMap(input.Environment)
@@ -308,7 +312,7 @@ func (s *WorkspaceService) SendRequest(input requests.Request) (requests.Respons
 	if input.BodyType == "Multipart" && input.FilePath != "" {
 		input.FilePaths = []string{input.FilePath}
 	}
-	response, err := requests.Send(input)
+	response, err := requests.Send(ctx, input)
 	if err != nil {
 		if recordErr := s.recordHistory(input, requests.Response{}, err); recordErr != nil {
 			return result, recordErr
